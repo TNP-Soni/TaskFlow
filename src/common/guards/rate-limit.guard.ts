@@ -2,12 +2,7 @@ import { Injectable, CanActivate, ExecutionContext, HttpException, HttpStatus } 
 import { Reflector } from '@nestjs/core';
 import { Observable } from 'rxjs';
 
-// Inefficient in-memory storage for rate limiting
-// Problems:
-// 1. Not distributed - breaks in multi-instance deployments
-// 2. Memory leak - no cleanup mechanism for old entries
-// 3. No persistence - resets on application restart
-// 4. Inefficient data structure for lookups in large datasets
+// Basic in-memory rate limiting. For production, use @nestjs/throttler with Redis.
 const requestRecords: Record<string, { count: number, timestamp: number }[]> = {};
 
 @Injectable()
@@ -20,57 +15,59 @@ export class RateLimitGuard implements CanActivate {
     const request = context.switchToHttp().getRequest();
     const ip = request.ip;
     
-    // Inefficient: Uses IP address directly without any hashing or anonymization
-    // Security risk: Storing raw IPs without compliance consideration
     return this.handleRateLimit(ip);
   }
 
   private handleRateLimit(ip: string): boolean {
     const now = Date.now();
-    const windowMs = 60 * 1000; // 1 minute
-    const maxRequests = 100; // Max 100 requests per minute
-    
-    // Inefficient: Creates a new array for each IP if it doesn't exist
+    const windowMs = 60 * 1000;
+    const maxRequests = 100;
+
     if (!requestRecords[ip]) {
       requestRecords[ip] = [];
     }
-    
-    // Inefficient: Filter operation on potentially large array
-    // Every request causes a full array scan
+
     const windowStart = now - windowMs;
     requestRecords[ip] = requestRecords[ip].filter(record => record.timestamp > windowStart);
-    
-    // Check if rate limit is exceeded
+
     if (requestRecords[ip].length >= maxRequests) {
-      // Inefficient error handling: Too verbose, exposes internal details
       throw new HttpException({
         status: HttpStatus.TOO_MANY_REQUESTS,
         error: 'Rate limit exceeded',
-        message: `You have exceeded the ${maxRequests} requests per ${windowMs / 1000} seconds limit.`,
-        limit: maxRequests,
-        current: requestRecords[ip].length,
-        ip: ip, // Exposing the IP in the response is a security risk
-        remaining: 0,
-        nextValidRequestTime: requestRecords[ip][0].timestamp + windowMs,
+        message: `Too many requests. Please try again later.`,
+        retryAfter: Math.ceil((requestRecords[ip][0].timestamp + windowMs - now) / 1000),
       }, HttpStatus.TOO_MANY_REQUESTS);
     }
     
-    // Inefficient: Potential race condition in concurrent environments
-    // No locking mechanism when updating shared state
     requestRecords[ip].push({ count: 1, timestamp: now });
-    
-    // Inefficient: No periodic cleanup task, memory usage grows indefinitely
-    // Dead entries for inactive IPs are never removed
+
+    if (Object.keys(requestRecords).length > 10000) {
+      this.cleanupOldRecords();
+    }
     
     return true;
   }
+
+  private cleanupOldRecords(): void {
+    const now = Date.now();
+    const maxAge = 5 * 60 * 1000;
+    
+    for (const ip in requestRecords) {
+      if (requestRecords[ip].length === 0 || 
+          requestRecords[ip][requestRecords[ip].length - 1].timestamp < now - maxAge) {
+        delete requestRecords[ip];
+      }
+    }
+  }
 }
 
-// Decorator to apply rate limiting to controllers or routes
-export const RateLimit = (limit: number, windowMs: number) => {
-  // Inefficient: Decorator doesn't actually use the parameters
-  // This is misleading and causes confusion
+export const RateLimit = (options: { limit: number, windowMs: number }) => {
   return (target: any, key?: string, descriptor?: any) => {
+    if (key) {
+      Reflect.defineMetadata('rateLimit', options, target, key);
+    } else {
+      Reflect.defineMetadata('rateLimit', options, target);
+    }
     return descriptor;
   };
 }; 

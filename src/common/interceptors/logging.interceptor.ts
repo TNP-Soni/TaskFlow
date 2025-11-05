@@ -1,37 +1,84 @@
-import { Injectable, NestInterceptor, ExecutionContext, CallHandler, Logger } from '@nestjs/common';
+import { Injectable, NestInterceptor, ExecutionContext, CallHandler } from '@nestjs/common';
 import { Observable } from 'rxjs';
-import { tap } from 'rxjs/operators';
+import { tap, catchError } from 'rxjs/operators';
+import { LoggerService } from '../services/logger.service';
 
 @Injectable()
 export class LoggingInterceptor implements NestInterceptor {
-  private readonly logger = new Logger(LoggingInterceptor.name);
+  constructor(private logger: LoggerService) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
-    // TODO: Implement comprehensive request/response logging
-    // This interceptor should:
-    // 1. Log incoming requests with relevant details
-    // 2. Measure and log response time
-    // 3. Log outgoing responses
-    // 4. Include contextual information like user IDs when available
-    // 5. Avoid logging sensitive information
-
+    const startTime = Date.now();
     const req = context.switchToHttp().getRequest();
+    const res = context.switchToHttp().getResponse();
+    
     const method = req.method;
     const url = req.url;
-    const now = Date.now();
+    const userAgent = req.get('User-Agent') || 'Unknown';
+    const ip = req.ip || req.connection.remoteAddress || 'Unknown';
+    const userId = req.user?.id || 'Anonymous';
 
-    // Basic implementation (to be enhanced by candidates)
-    this.logger.log(`Request: ${method} ${url}`);
+    const requestData = {
+      method,
+      url,
+      userAgent,
+      ip,
+      userId,
+      contentLength: req.get('Content-Length'),
+      queryParams: Object.keys(req.query || {}).length > 0 ? req.query : undefined,
+    };
+
+    this.logger.log('Incoming request', {
+      operation: 'http_request',
+      metadata: requestData
+    });
 
     return next.handle().pipe(
       tap({
-        next: (val) => {
-          this.logger.log(`Response: ${method} ${url} ${Date.now() - now}ms`);
+        next: (responseBody) => {
+          const duration = Date.now() - startTime;
+          const statusCode = res.statusCode;
+
+          this.logger.log('Request completed successfully', {
+            operation: 'http_response',
+            metadata: {
+              ...requestData,
+              statusCode,
+              duration,
+              responseSize: JSON.stringify(responseBody || {}).length,
+            }
+          });
+
+          if (duration > 1000) {
+            this.logger.warn('Slow request detected', {
+              operation: 'slow_request',
+              metadata: {
+                ...requestData,
+                duration,
+                statusCode
+              }
+            });
+          }
         },
-        error: (err) => {
-          this.logger.error(`Error in ${method} ${url} ${Date.now() - now}ms: ${err.message}`);
+        error: (error) => {
+          const duration = Date.now() - startTime;
+          const statusCode = res.statusCode || 500;
+
+          this.logger.error('Request failed', error, {
+            operation: 'http_error',
+            metadata: {
+              ...requestData,
+              statusCode,
+              duration,
+              errorMessage: error.message,
+              errorStack: error.stack?.split('\n').slice(0, 3).join('\n'),
+            }
+          });
         },
       }),
+      catchError((error) => {
+        throw error;
+      })
     );
   }
 } 

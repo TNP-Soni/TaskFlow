@@ -4,6 +4,8 @@ import { BullModule } from '@nestjs/bullmq';
 import { TasksService } from './tasks.service';
 import { TasksController } from './tasks.controller';
 import { Task } from './entities/task.entity';
+import { LoggerService } from '../../common/services/logger.service';
+import { CircuitBreakerService } from '../../common/services/circuit-breaker.service';
 
 @Module({
   imports: [
@@ -13,7 +15,7 @@ import { Task } from './entities/task.entity';
     }),
   ],
   controllers: [TasksController],
-  providers: [TasksService],
-  exports: [TasksService],
+  providers: [TasksService, LoggerService, CircuitBreakerService],
+  exports: [TasksService, TypeOrmModule],
 })
 export class TasksModule {} 
